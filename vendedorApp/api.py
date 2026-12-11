@@ -1,7 +1,9 @@
 import csv
 import math
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.contrib.auth.models import User
 from django.db.models import Case, CharField, Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum, Value, When
@@ -9,6 +11,7 @@ from django.db.models.functions import Coalesce, Replace
 from django.db import transaction
 from django.conf import settings
 from django.http import HttpResponse
+from django.utils.formats import date_format
 from django.utils.html import escape
 from django.utils import timezone
 from rest_framework import mixins, serializers, status, viewsets
@@ -1568,6 +1571,20 @@ class VentaViewSet(HistorialVendedorMixin, mixins.CreateModelMixin, mixins.ListM
     @action(detail=True, methods=["get"], url_path="documento")
     def documento(self, request, pk=None):
         venta = self.get_object()
+        config = StoreConfig.current()
+
+        tz_name = (config.timezone or "").strip() or "America/Santiago"
+        try:
+            store_tz = ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError:
+            store_tz = ZoneInfo("America/Santiago")
+
+        fecha_local = (
+            timezone.localtime(venta.fecha_venta, store_tz)
+            if timezone.is_aware(venta.fecha_venta)
+            else venta.fecha_venta
+        )
+        fecha_str = date_format(fecha_local, format="SHORT_DATETIME_FORMAT", use_l10n=True)
 
         es_cotizacion = venta.tipo_documento == Venta.TipoDocumento.COTIZACION
         cliente_html = ""
@@ -1579,13 +1596,21 @@ class VentaViewSet(HistorialVendedorMixin, mixins.CreateModelMixin, mixins.ListM
             cliente_html = f'<div class="documento-cliente">{cliente_html}</div>'
 
         if venta.documento_html:
+            html = venta.documento_html
             # Completar impresiones antiguas sin alterar sus productos ni totales.
-            if es_cotizacion and cliente_html and 'class="documento-cliente"' not in venta.documento_html:
-                venta.documento_html = venta.documento_html.replace("<hr />", f"{cliente_html}\n<hr />", 1)
+            if es_cotizacion and cliente_html and 'class="documento-cliente"' not in html:
+                html = html.replace("<hr />", f"{cliente_html}\n<hr />", 1)
+            # Mantener la fecha en la zona horaria configurada sin alterar productos ni totales.
+            html = re.sub(
+                r'<p class="date">[^<]*</p>',
+                lambda _: f'<p class="date">{fecha_str}</p>',
+                html,
+                count=1,
+            )
+            if html != venta.documento_html:
+                venta.documento_html = html
                 venta.save(update_fields=["documento_html"])
-            return HttpResponse(venta.documento_html, content_type="text/html; charset=utf-8")
-
-        config = StoreConfig.current()
+            return HttpResponse(html, content_type="text/html; charset=utf-8")
 
         detalles = venta.detalleventa_set.select_related("producto").all()
 
@@ -1632,9 +1657,6 @@ class VentaViewSet(HistorialVendedorMixin, mixins.CreateModelMixin, mixins.ListM
             totales_html = f'<hr /><div class="totals-row"><span>Subtotal</span><span>${venta.monto_subtotal}</span></div>{desc_html}<div class="totals-row"><span>Neto</span><span>${total_neto}</span></div><div class="totals-row"><span>Impuesto</span><span>${impuesto}</span></div><div class="totals-row"><span class="bold">Total</span><span class="bold">${venta.monto_total}</span></div>'
 
         disclaimer = '<p class="disclaimer">Cotización válida hasta agotar stock</p>' if es_cotizacion else ""
-
-        from django.utils.formats import date_format
-        fecha_str = date_format(venta.fecha_venta, format="SHORT_DATETIME_FORMAT", use_l10n=True)
 
         direccion_line = f'<p class="address">{config.direccion}</p>' if config.direccion else ""
         telefono_line = f'<p class="address">{config.telefono}</p>' if config.telefono else ""

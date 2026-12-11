@@ -912,6 +912,70 @@ class VentaStockActionsTest(BaseTest):
         self.assertIn("Total", content)
         self.assertIn(f"${self.producto.precio}", content)
 
+    def test_documento_html_usa_zona_horaria_tienda_en_venta_y_cotizacion(self):
+        config = StoreConfig.current()
+        config.timezone = "America/Santiago"
+        config.save(update_fields=["timezone"])
+
+        # 2026-06-15 18:30 UTC -> 14:30 en America/Santiago (UTC-4 en invierno)
+        fecha_utc = datetime(2026, 6, 15, 18, 30, tzinfo=dt_timezone.utc)
+        venta_id = self._crear_venta()
+        Venta.objects.filter(pk=venta_id).update(fecha_venta=fecha_utc, documento_html="")
+
+        resp_co = auth_client(self.vendedor).post(
+            "/api/ventas/",
+            {
+                "productos": [
+                    {
+                        "producto_id": self.producto.producto_id,
+                        "cantidad": 1,
+                        "precio": self.producto.precio,
+                    }
+                ],
+                "total": self.producto.precio,
+                "tipo_documento": "CO",
+            },
+            format="json",
+        )
+        cotizacion_id = resp_co.data["id"]
+        Venta.objects.filter(pk=cotizacion_id).update(fecha_venta=fecha_utc, documento_html="")
+
+        for doc_id in (venta_id, cotizacion_id):
+            resp = auth_client(self.vendedor).get(f"/api/ventas/{doc_id}/documento/")
+            self.assertEqual(resp.status_code, 200)
+            content = resp.content.decode()
+            self.assertIn('<p class="date">15/06/2026 14:30</p>', content)
+            self.assertNotIn("15/06/2026 18:30", content)
+
+    def test_documento_html_cacheado_con_hora_utc_se_corrige_sin_alterar_contenido(self):
+        config = StoreConfig.current()
+        config.timezone = "America/Santiago"
+        config.save(update_fields=["timezone"])
+
+        # 2026-12-11 12:41 UTC -> 09:41 en America/Santiago (UTC-3 en verano)
+        fecha_utc = datetime(2026, 12, 11, 12, 41, tzinfo=dt_timezone.utc)
+        venta = Venta.objects.create(
+            usuario=self.vendedor,
+            monto_subtotal=1000,
+            monto_total=1000,
+            tipo_documento="VE",
+            fecha_venta=fecha_utc,
+            documento_html=(
+                '<html><body><p class="subtitle">COMPROBANTE DE VENTA</p>'
+                '<p class="date">11/12/2026 12:41</p>'
+                '<hr /><p>Producto historico: $1000</p></body></html>'
+            ),
+        )
+
+        resp = auth_client(self.vendedor).get(f"/api/ventas/{venta.pk}/documento/")
+        self.assertEqual(resp.status_code, 200)
+        content = resp.content.decode()
+        self.assertIn('<p class="date">11/12/2026 09:41</p>', content)
+        self.assertNotIn("11/12/2026 12:41", content)
+        self.assertIn("Producto historico: $1000", content)
+        venta.refresh_from_db()
+        self.assertIn('<p class="date">11/12/2026 09:41</p>', venta.documento_html)
+
 
 class AnularDevolverTest(BaseTest):
     @classmethod

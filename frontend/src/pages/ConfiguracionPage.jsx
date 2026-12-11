@@ -7,21 +7,114 @@ import { fetchStoreConfig } from "../lib/store";
 import { getUser, isGerente } from "../lib/auth";
 import { COLOR_SCHEMES, applyScheme, getStoredScheme, setStoredScheme } from "../lib/theme";
 
-const TIMEZONE_OPTIONS = [
+const FALLBACK_TIMEZONES = [
   "America/Santiago",
   "America/Punta_Arenas",
   "Pacific/Easter",
   "America/Argentina/Buenos_Aires",
+  "America/La_Paz",
+  "America/Montevideo",
+  "America/Asuncion",
   "America/Lima",
+  "America/Guayaquil",
   "America/Bogota",
+  "America/Caracas",
+  "America/Panama",
+  "America/Costa_Rica",
+  "America/Guatemala",
   "America/Mexico_City",
   "America/Sao_Paulo",
   "America/New_York",
+  "America/Chicago",
+  "America/Denver",
   "America/Los_Angeles",
+  "America/Toronto",
   "Europe/Madrid",
   "Europe/London",
-  "Etc/GMT+4",
+  "Europe/Paris",
+  "Europe/Berlin",
+  "Asia/Tokyo",
+  "Australia/Sydney",
+  "UTC",
 ];
+
+const REGION_ORDER = [
+  "America",
+  "Pacific",
+  "Europe",
+  "Atlantic",
+  "Asia",
+  "Africa",
+  "Australia",
+  "Indian",
+  "Antarctica",
+  "Arctic",
+  "UTC",
+];
+
+const REGION_LABELS = {
+  America: "América",
+  Pacific: "Pacífico",
+  Europe: "Europa",
+  Atlantic: "Atlántico",
+  Asia: "Asia",
+  Africa: "África",
+  Australia: "Australia",
+  Indian: "Índico",
+  Antarctica: "Antártida",
+  Arctic: "Ártico",
+  UTC: "UTC",
+};
+
+function formatUtcOffset(tz, now) {
+  try {
+    const part = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      timeZoneName: "shortOffset",
+    })
+      .formatToParts(now)
+      .find((p) => p.type === "timeZoneName")?.value;
+    if (!part || part === "GMT" || part === "UTC") return "UTC+00:00";
+    const match = part.match(/^GMT([+-])(\d{1,2})(?::?(\d{2}))?$/);
+    if (!match) return part.replace(/^GMT/, "UTC");
+    const [, sign, hours, mins = "00"] = match;
+    return `UTC${sign}${hours.padStart(2, "0")}:${mins}`;
+  } catch {
+    return "";
+  }
+}
+
+function buildTimezoneGroups() {
+  const raw =
+    typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function"
+      ? Intl.supportedValuesOf("timeZone")
+      : FALLBACK_TIMEZONES;
+  const all = raw.includes("UTC") ? [...raw] : [...raw, "UTC"];
+  const now = new Date();
+  const byRegion = new Map();
+
+  for (const tz of all) {
+    const region = tz.includes("/") ? tz.split("/")[0] : "UTC";
+    const offset = formatUtcOffset(tz, now);
+    const label = offset ? `${tz.replace(/_/g, " ")} (${offset})` : tz.replace(/_/g, " ");
+    if (!byRegion.has(region)) byRegion.set(region, []);
+    byRegion.get(region).push({ value: tz, label });
+  }
+
+  const orderedRegions = [
+    ...REGION_ORDER.filter((r) => byRegion.has(r)),
+    ...[...byRegion.keys()].filter((r) => !REGION_ORDER.includes(r)).sort(),
+  ];
+
+  return orderedRegions.map((region) => ({
+    region,
+    label: REGION_LABELS[region] || region,
+    options: byRegion.get(region).sort((a, b) => a.value.localeCompare(b.value)),
+  }));
+}
+
+const TIMEZONE_GROUPS = buildTimezoneGroups();
+const TIMEZONE_SET = new Set(TIMEZONE_GROUPS.flatMap((g) => g.options.map((o) => o.value)));
 
 const CURRENCY_OPTIONS = ["CLP", "USD", "ARS", "COP", "PEN", "MXN", "BRL", "EUR"];
 
@@ -239,16 +332,22 @@ export default function ConfiguracionPage() {
                 </div>
                 <div className="col-md-6 form-group">
                   <label>Zona horaria</label>
-                  <input
+                  <select
                     className="form-control"
                     value={data.timezone}
                     onChange={set("timezone")}
-                    placeholder="America/Santiago"
-                    list="timezone-list"
-                  />
-                  <datalist id="timezone-list">
-                    {TIMEZONE_OPTIONS.map((tz) => <option key={tz} value={tz} />)}
-                  </datalist>
+                  >
+                    {data.timezone && !TIMEZONE_SET.has(data.timezone) && (
+                      <option value={data.timezone}>{data.timezone}</option>
+                    )}
+                    {TIMEZONE_GROUPS.map((group) => (
+                      <optgroup key={group.region} label={group.label}>
+                        {group.options.map((tz) => (
+                          <option key={tz.value} value={tz.value}>{tz.label}</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
                 </div>
               </div>
 
