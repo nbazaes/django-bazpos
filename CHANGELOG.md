@@ -4,6 +4,20 @@ All notable changes to BAZPOS are documented in this file. The format is based o
 
 Entries are shown to users in the app via the "Ver novedades" modal on each new release.
 
+## [2.12.0] - 2026-12-24
+
+### Agregado
+
+- Ahora el carrito muestra alertas sobre tus cotizaciones por diferencias de precio o stock.
+
+### Cambiado
+
+- La búsqueda de códigos es más flexible y los elementos eliminados quedan archivados para consultarlos.
+
+### Corregido
+
+- Al reimprimir documentos se respeta la zona horaria configurada y ahora aparecen todos los husos horarios disponibles.
+
 ## [2.11.1] - 2026-12-11
 
 ### Corregido
