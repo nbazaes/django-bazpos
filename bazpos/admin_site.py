@@ -57,6 +57,7 @@ class TechnicalAdminSite(admin.AdminSite):
             'pedidoproveedordia': 'Pedidos a proveedores por día', 'itempedidoproveedor': 'Ítems de pedidos a proveedores',
             'storeconfig': 'Configuración de tienda', 'ajustestock': 'Ajustes de stock',
             'cierrecaja': 'Cierres de caja', 'chatmessage': 'Mensajes', 'chatpresence': 'Presencia',
+            'productoeliminado': 'Productos eliminados', 'requestlog': 'Logs de solicitudes',
         }
         for app in app_list:
             for model in app['models']:
@@ -68,12 +69,13 @@ class TechnicalAdminSite(admin.AdminSite):
         context["site_url"] = settings.FRONTEND_URL or ("http://localhost:5173/" if settings.DEBUG else "/")
         sections = {name: [] for name in ('Inventario', 'Compras', 'Ventas', 'Pedidos', 'Configuración', 'Usuarios y seguridad', 'Chat')}
         groups = {
-            'producto': 'Inventario', 'ubicacion': 'Inventario', 'stockproductoubicacion': 'Inventario',
+            'producto': 'Inventario', 'productoeliminado': 'Inventario', 'ubicacion': 'Inventario', 'stockproductoubicacion': 'Inventario',
             'ajustestock': 'Inventario', 'stockhistorico': 'Inventario', 'preciohistorico': 'Inventario',
             'proveedor': 'Compras', 'factura': 'Compras', 'detallefactura': 'Compras',
             'pedidoproveedordia': 'Compras', 'itempedidoproveedor': 'Compras',
             'storeconfig': 'Configuración', 'pedido': 'Pedidos', 'pedidodetalle': 'Pedidos',
             'chatmessage': 'Chat', 'chatpresence': 'Chat',
+            'requestlog': 'Usuarios y seguridad',
         }
         for app in context['available_apps']:
             for model in app['models']:

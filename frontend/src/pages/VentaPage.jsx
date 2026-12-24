@@ -143,16 +143,24 @@ export default function VentaPage() {
       try {
         const cot = await apiRequest(`/ventas/${cotizacionOrigenId}/`);
         if (cancelled) return;
-        const items = (cot.detalles || []).map((d) => ({
-          producto_id: d.producto,
-          codigo_producto: d.codigo_producto,
-          oem: d.producto_oem || "",
-          nombre: d.producto_nombre,
-          marca: d.producto_marca || "",
-          precio: d.subtotal / d.cantidad,
-          cantidad: d.cantidad,
-          stock_actual: 99999,
-        }));
+        const items = (cot.detalles || []).map((d) => {
+          const precioCotizado = Math.round(d.subtotal / d.cantidad);
+          const stockActual = d.producto_stock_actual ?? 0;
+          const precioActual = d.producto_precio_actual ?? precioCotizado;
+          return {
+            producto_id: d.producto,
+            codigo_producto: d.codigo_producto,
+            oem: d.producto_oem || "",
+            nombre: d.producto_nombre,
+            marca: d.producto_marca || "",
+            precio: precioCotizado,
+            cantidad: d.cantidad,
+            stock_actual: stockActual,
+            precio_actual_producto: precioActual,
+            producto_eliminado: Boolean(d.producto_eliminado),
+            desde_cotizacion: true,
+          };
+        });
         if (items.length > 0) {
           setCarro(items);
           setDescuentoPorcentaje(cot.descuento_porcentaje ?? 0);
@@ -859,6 +867,66 @@ export default function VentaPage() {
         )}
       </PageCard>
       <PageCard title="Carrito">
+        {(() => {
+          const alertasStock = carro.filter(
+            (i) => i.producto_eliminado || (i.stock_actual ?? 0) <= 0 || i.cantidad > (i.stock_actual ?? 0)
+          );
+          const alertasPrecio = carro.filter(
+            (i) => i.desde_cotizacion && i.precio_actual_producto != null && i.precio !== i.precio_actual_producto
+          );
+          return (
+            <>
+              {alertasStock.length > 0 && (
+                <div className="alert alert-danger mb-3" role="alert">
+                  <strong>Atención de stock en el carrito:</strong>
+                  <ul className="mb-0 mt-1" style={{ paddingLeft: "1.25rem" }}>
+                    {alertasStock.map((i) => (
+                      <li key={i.producto_id}>
+                        <strong>{i.nombre}</strong> ({i.codigo_producto}):{" "}
+                        {i.producto_eliminado
+                          ? "producto eliminado del catálogo."
+                          : (i.stock_actual ?? 0) <= 0
+                            ? "sin stock disponible."
+                            : `stock insuficiente (en carrito: ${i.cantidad}, disponible: ${i.stock_actual}).`}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {alertasPrecio.length > 0 && (
+                <div className="alert alert-warning mb-3" role="alert" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "1rem", flexWrap: "wrap" }}>
+                  <div>
+                    <strong>Cambio de precio desde la cotización:</strong>
+                    <ul className="mb-0 mt-1" style={{ paddingLeft: "1.25rem" }}>
+                      {alertasPrecio.map((i) => (
+                        <li key={i.producto_id}>
+                          <strong>{i.nombre}</strong> ({i.codigo_producto}): cotizado{" "}
+                          <strong>${i.precio.toLocaleString("es-CL")}</strong> → precio vigente{" "}
+                          <strong>${i.precio_actual_producto.toLocaleString("es-CL")}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-warning"
+                    onClick={() =>
+                      setCarro((prev) =>
+                        prev.map((item) =>
+                          item.desde_cotizacion && item.precio_actual_producto != null
+                            ? { ...item, precio: item.precio_actual_producto }
+                            : item
+                        )
+                      )
+                    }
+                  >
+                    Actualizar precios vigentes
+                  </button>
+                </div>
+              )}
+            </>
+          );
+        })()}
         <div className="table-responsive">
           <table className="table table-sm table-bordered table-mobile-cards">
             <thead>
@@ -874,11 +942,51 @@ export default function VentaPage() {
               </tr>
             </thead>
             <tbody>
-              {carro.map((i) => (
+              {carro.map((i) => {
+                const sinStock = i.producto_eliminado || (i.stock_actual ?? 0) <= 0;
+                const stockInsuficiente = !sinStock && i.cantidad > (i.stock_actual ?? 0);
+                const precioCambio = i.desde_cotizacion && i.precio_actual_producto != null && i.precio !== i.precio_actual_producto;
+                return (
                 <tr key={i.producto_id}>
                   <td className="text-nowrap" data-label="Código">{i.codigo_producto}</td>
                   <td className="text-nowrap hide-mobile" data-label="OEM">{i.oem}</td>
-                  <td data-label="Nombre" data-cell="primary">{i.nombre}</td>
+                  <td data-label="Nombre" data-cell="primary">
+                    <div>{i.nombre}</div>
+                    {(sinStock || stockInsuficiente || precioCambio) && (
+                      <div className="mt-1" style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", alignItems: "center" }}>
+                        {i.producto_eliminado ? (
+                          <span className="badge badge-danger">Producto eliminado</span>
+                        ) : sinStock ? (
+                          <span className="badge badge-danger">Sin stock</span>
+                        ) : stockInsuficiente ? (
+                          <span className="badge badge-danger">Stock insuficiente (disp: {i.stock_actual})</span>
+                        ) : null}
+                        {precioCambio && (
+                          <>
+                            <span className="badge badge-warning">
+                              Precio vigente: ${i.precio_actual_producto.toLocaleString("es-CL")}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-link btn-sm p-0"
+                              style={{ fontSize: "0.8rem" }}
+                              onClick={() =>
+                                setCarro((prev) =>
+                                  prev.map((x) =>
+                                    x.producto_id === i.producto_id
+                                      ? { ...x, precio: i.precio_actual_producto }
+                                      : x
+                                  )
+                                )
+                              }
+                            >
+                              Usar vigente
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </td>
                   <td className="text-nowrap" data-label="Marca">{i.marca}</td>
                   <td data-label="Cantidad">
                     <StepperInput
@@ -911,7 +1019,8 @@ export default function VentaPage() {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

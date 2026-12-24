@@ -126,6 +126,9 @@ class DetalleVentaSerializer(serializers.ModelSerializer):
     codigo_producto = serializers.CharField(source="producto.codigo_producto", read_only=True)
     producto_oem = serializers.CharField(source="producto.oem", read_only=True)
     producto_marca = serializers.CharField(source="producto.marca", read_only=True)
+    producto_precio_actual = serializers.IntegerField(source="producto.precio", read_only=True, allow_null=True)
+    producto_stock_actual = serializers.SerializerMethodField()
+    producto_eliminado = serializers.BooleanField(source="producto.eliminado", read_only=True)
     ubicacion_id = serializers.IntegerField(source="ubicacion.id", read_only=True, allow_null=True)
     ubicacion_nombre = serializers.CharField(source="ubicacion.nombre", read_only=True, allow_null=True)
 
@@ -138,6 +141,9 @@ class DetalleVentaSerializer(serializers.ModelSerializer):
             "producto_oem",
             "producto_nombre",
             "producto_marca",
+            "producto_precio_actual",
+            "producto_stock_actual",
+            "producto_eliminado",
             "ubicacion_id",
             "ubicacion_nombre",
             "cantidad",
@@ -145,6 +151,11 @@ class DetalleVentaSerializer(serializers.ModelSerializer):
             "precio_descontado",
             "subtotal",
         ]
+
+    def get_producto_stock_actual(self, obj):
+        if not obj.producto_id:
+            return None
+        return obj.producto.__dict__.get("stock_actual")
 
 
 class PagoVentaSerializer(serializers.ModelSerializer):

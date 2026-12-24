@@ -16,10 +16,10 @@ from django.utils import timezone
 
 from bazpos.admin_site import direct_correction, technical_edit
 from chatApp.models import ChatMessage
-from gerenteApp.models import PrecioHistorico, Proveedor, StoreConfig
+from gerenteApp.models import PrecioHistorico, Proveedor, RequestLog, StoreConfig
 from vendedorApp.models import (
     DetalleDevolucion, Devolucion, ItemPedidoProveedor,
-    PedidoProveedorDia, Producto, StockHistorico, StockProductoUbicacion, Venta,
+    PedidoProveedorDia, Producto, ProductoEliminado, StockHistorico, StockProductoUbicacion, Venta,
 )
 
 
@@ -157,6 +157,95 @@ class TechnicalAdminTests(TestCase):
         stock.refresh_from_db()
         self.assertEqual(sale.monto_total, 999)
         self.assertEqual(stock.cantidad, 5)
+
+    def test_producto_admin_search_fields_include_codes_and_exclude_descripcion(self):
+        p = Producto.objects.create(
+            nombre='Filtro Especial',
+            codigo_producto='COD-ADMIN-1',
+            oem='OEM-ADM-1',
+            oem_alternativo='ALT-998877',
+            codigo_proveedor='PROV-5544',
+            marca='MarcaX',
+            descripcion='SECRETO_SOLO_DESCRIPCION_12345',
+            precio_costo=100,
+            margen_utilidad=Decimal('30'),
+            stock_minimo=0,
+            stock_maximo=10,
+            proveedor=self.proveedor,
+        )
+        base_url = reverse('admin:vendedorApp_producto_changelist')
+        for query in ('ALT-998877', 'PROV-5544', str(p.pk)):
+            with self.subTest(query=query):
+                resp = self.client.get(f'{base_url}?q={query}')
+                self.assertEqual(resp.status_code, 200)
+                self.assertContains(resp, 'COD-ADMIN-1')
+
+        resp_desc = self.client.get(f'{base_url}?q=SECRETO_SOLO_DESCRIPCION_12345')
+        self.assertEqual(resp_desc.status_code, 200)
+        self.assertNotContains(resp_desc, 'COD-ADMIN-1')
+
+    def test_producto_eliminado_admin_list_and_restore_action(self):
+        p = Producto.objects.create(
+            nombre='Pieza Eliminable',
+            codigo_producto='DEL-ADM-1',
+            oem='OEM-DEL-1',
+            descripcion='Desc',
+            precio_costo=100,
+            margen_utilidad=Decimal('30'),
+            stock_minimo=0,
+            stock_maximo=10,
+            proveedor=self.proveedor,
+        )
+        StockProductoUbicacion.objects.create(producto=p, cantidad=7)
+        registro = ProductoEliminado.archivar(p, usuario=self.root)
+
+        self.assertFalse(Producto.objects.filter(pk=p.pk).exists())
+        url = reverse('admin:vendedorApp_productoeliminado_changelist')
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'DEL-ADM-1')
+
+        resp_restore = self.client.post(url, {
+            'action': 'restaurar_productos',
+            '_selected_action': [str(registro.pk)],
+        })
+        self.assertEqual(resp_restore.status_code, 302)
+        self.assertFalse(ProductoEliminado.objects.filter(pk=registro.pk).exists())
+        restored = Producto.objects.get(pk=p.pk)
+        self.assertEqual(restored.codigo_producto, 'DEL-ADM-1')
+        self.assertFalse(restored.eliminado)
+
+    def test_admin_logs_persists_and_filters_requests(self):
+        RequestLog.objects.all().delete()
+        # Ignored paths should not be logged
+        self.client.get('/health/')
+        self.assertEqual(RequestLog.objects.filter(path='/health/').count(), 0)
+
+        # Normal admin request should be persisted with username & sanitized query string
+        self.client.get('/admin/vendedorApp/producto/?q=1906a-02&token=supersecret')
+        entry = RequestLog.objects.filter(path='/admin/vendedorApp/producto/').first()
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.username, self.root.username)
+        self.assertIn('q=1906a-02', entry.query_string)
+        self.assertNotIn('supersecret', entry.query_string)
+        self.assertIn('REDACTED', entry.query_string)
+
+        # Create a write entry to verify method=WRITES filter
+        RequestLog.objects.create(
+            method='PUT',
+            path='/api/productos/2668/',
+            query_string='',
+            status_code=200,
+            username='gerente1',
+            ip='127.0.0.1',
+            response_size=545,
+            elapsed_ms=12,
+        )
+        resp = self.client.get('/admin/logs/?method=WRITES&q=2668')
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, '/api/productos/2668/')
+        self.assertContains(resp, 'gerente1')
+        self.assertNotContains(resp, '1906a-02')
 
     def test_inline_automatic_date_is_editable(self):
         day = PedidoProveedorDia.objects.create(fecha=timezone.now().date())

@@ -9,4 +9,9 @@ register_models(models, {
         ('Precios y preferencias', {'fields': ('tax_percent', 'timezone', 'currency_code', 'price_round_to', 'total_round_to', 'total_round_threshold', 'default_shipping_cost', 'default_margin_percent', 'ubicacion_por_defecto')}),
         ('Configuración estructurada', {'fields': ('feature_flags', 'payment_methods', 'document_types', 'product_search_fields')}),
     )},
+    'RequestLog': {
+        'list_display': ('timestamp', 'username', 'method', 'path', 'query_string', 'status_code', 'elapsed_ms', 'ip'),
+        'list_filter': ('method', 'status_code', 'timestamp'),
+        'search_fields': ('path', 'query_string', 'username', 'ip'),
+    },
 })

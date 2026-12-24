@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.db.models import Sum, Value, F
 from django.db.models.functions import Coalesce
 from decimal import Decimal
@@ -50,9 +50,13 @@ class ProductoQuerySet(models.QuerySet):
         )
 
 
+class ProductoAllManager(models.Manager):
+    pass
+
+
 class ProductoManager(models.Manager):
     def get_queryset(self):
-        return ProductoQuerySet(self.model, using=self._db).with_stock_actual()
+        return ProductoQuerySet(self.model, using=self._db).with_stock_actual().filter(eliminado=False)
 
 
 class Producto(models.Model):
@@ -72,11 +76,15 @@ class Producto(models.Model):
     proveedor = models.ForeignKey(Proveedor, on_delete=models.CASCADE)
     ignorar_stock_permanente = models.BooleanField(default=False)
     recordar_stock_desde = models.DateTimeField(null=True, blank=True)
+    eliminado = models.BooleanField(default=False, db_index=True)
 
+    all_objects = ProductoAllManager()
     objects = ProductoManager()
 
     class Meta:
         db_table = 'productos'
+        base_manager_name = 'all_objects'
+        default_manager_name = 'objects'
         indexes = [
             models.Index(fields=['marca', 'nombre']),
         ]
@@ -455,3 +463,126 @@ class CierreCaja(models.Model):
 
     def __str__(self):
         return f"Cierre de caja {self.fecha}"
+
+
+class ProductoEliminado(models.Model):
+    producto = models.OneToOneField(
+        Producto,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="registro_eliminacion",
+    )
+    producto_id_original = models.IntegerField(db_index=True)
+    nombre = models.CharField(max_length=100, db_index=True)
+    codigo_producto = models.CharField(max_length=50, db_index=True)
+    oem = models.CharField(max_length=50, blank=True, default="", db_index=True)
+    oem_alternativo = models.TextField(null=True, blank=True, verbose_name="OEM alternativos")
+    codigo_proveedor = models.CharField(max_length=50, blank=True, default="", db_index=True)
+    marca = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    descripcion = models.TextField(blank=True, default="")
+    precio = models.IntegerField(blank=True, null=True)
+    precio_costo = models.IntegerField(default=0)
+    stock_minimo = models.IntegerField(default=0)
+    stock_maximo = models.IntegerField(default=0)
+    margen_utilidad = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0"))
+    proveedor = models.ForeignKey(Proveedor, on_delete=models.SET_NULL, null=True, blank=True)
+    proveedor_nombre = models.CharField(max_length=150, blank=True, default="")
+    stock_total = models.IntegerField(default=0)
+    stocks_ubicacion_snapshot = models.JSONField(default=list, blank=True)
+    eliminado_por = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    fecha_eliminacion = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = "productos_eliminados"
+        ordering = ["-fecha_eliminacion"]
+        verbose_name = "Producto eliminado"
+        verbose_name_plural = "Productos eliminados"
+
+    def __str__(self):
+        return f"{self.codigo_producto} — {self.nombre}"
+
+    @classmethod
+    def archivar(cls, producto, usuario=None):
+        with transaction.atomic():
+            locked = Producto.all_objects.select_for_update().select_related("proveedor").get(pk=producto.pk)
+            if locked.eliminado:
+                existing = cls.objects.filter(producto_id=locked.pk).first()
+                if existing:
+                    return existing
+
+            stocks = list(
+                locked.stocks_ubicacion.select_for_update().select_related("ubicacion").all()
+            )
+            snapshot = [
+                {
+                    "ubicacion_id": s.ubicacion_id,
+                    "ubicacion_nombre": s.ubicacion.nombre if s.ubicacion else "Sin ubicación",
+                    "cantidad": s.cantidad,
+                }
+                for s in stocks
+            ]
+            stock_total = sum(s.cantidad for s in stocks)
+            eliminado_por = usuario if (usuario and getattr(usuario, "is_authenticated", False)) else None
+
+            registro = cls.objects.create(
+                producto=locked,
+                producto_id_original=locked.pk,
+                nombre=locked.nombre,
+                codigo_producto=locked.codigo_producto,
+                oem=locked.oem,
+                oem_alternativo=locked.oem_alternativo,
+                codigo_proveedor=locked.codigo_proveedor,
+                marca=locked.marca,
+                descripcion=locked.descripcion,
+                precio=locked.precio,
+                precio_costo=locked.precio_costo,
+                stock_minimo=locked.stock_minimo,
+                stock_maximo=locked.stock_maximo,
+                margen_utilidad=locked.margen_utilidad,
+                proveedor=locked.proveedor,
+                proveedor_nombre=locked.proveedor.nombre if locked.proveedor_id else "",
+                stock_total=stock_total,
+                stocks_ubicacion_snapshot=snapshot,
+                eliminado_por=eliminado_por,
+            )
+
+            tombstone = f"__DEL_{locked.pk}__{locked.codigo_producto}"[:50]
+            Producto.all_objects.filter(pk=locked.pk).update(
+                eliminado=True,
+                codigo_producto=tombstone,
+            )
+            return registro
+
+    def restaurar(self):
+        with transaction.atomic():
+            registro = (
+                ProductoEliminado.objects.select_for_update()
+                .filter(pk=self.pk)
+                .first()
+            )
+            if registro is None:
+                raise ValueError("El registro de eliminación ya fue procesado.")
+            if not registro.producto_id:
+                raise ValueError("El producto original ya no existe en la base de datos.")
+            Producto.all_objects.select_for_update().filter(pk=registro.producto_id).first()
+            if (
+                Producto.all_objects.filter(codigo_producto=registro.codigo_producto)
+                .exclude(pk=registro.producto_id)
+                .exists()
+            ):
+                raise ValueError(
+                    f"Ya existe otro producto con el código '{registro.codigo_producto}'."
+                )
+            try:
+                Producto.all_objects.filter(pk=registro.producto_id).update(
+                    eliminado=False,
+                    codigo_producto=registro.codigo_producto,
+                )
+            except IntegrityError as exc:
+                raise ValueError(
+                    f"Ya existe otro producto con el código '{registro.codigo_producto}'."
+                ) from exc
+            restored = Producto.objects.get(pk=registro.producto_id)
+            registro.delete()
+            return restored

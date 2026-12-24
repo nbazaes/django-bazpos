@@ -1,11 +1,75 @@
 {% extends 'admin/base_site.html' %}
 {% block content %}
-<form method="get" class="console-log-toolbar"><input name="q" value="{{ query }}" placeholder="Filtrar por ruta…" aria-label="Filtrar por ruta"><button type="submit" class="button">Filtrar</button>{% if query %}<a href="?">Limpiar</a>{% endif %}<button type="button" id="log-pause" class="button" aria-pressed="false">Pausar actualización</button><small>{{ logs|length }} entradas · actualización cada 3 s · memoria local del worker</small></form>
-<div class="module console-log-table"><table><thead><tr><th>Fecha y hora</th><th>Método</th><th>Ruta</th><th>Estado</th><th>Bytes</th></tr></thead><tbody>{% for entry in logs %}<tr><td>{{ entry.time }}</td><td>{{ entry.method }}</td><td><code>{{ entry.path }}</code></td><td class="console-status{% if entry.status >= 400 %} error{% endif %}">{{ entry.status }}</td><td>{{ entry.size }}</td></tr>{% empty %}<tr><td colspan="5">Sin solicitudes para este filtro.</td></tr>{% endfor %}</tbody></table></div>
+<form method="get" class="console-log-toolbar">
+  <input name="q" value="{{ query }}" placeholder="Filtrar por ruta, query, usuario o IP…" aria-label="Filtrar logs">
+  <select name="method" aria-label="Método HTTP">
+    <option value="">Todos los métodos</option>
+    <option value="WRITES"{% if method == 'WRITES' %} selected{% endif %}>Solo escrituras (POST/PUT/PATCH/DELETE)</option>
+    <option value="GET"{% if method == 'GET' %} selected{% endif %}>GET</option>
+    <option value="POST"{% if method == 'POST' %} selected{% endif %}>POST</option>
+    <option value="PUT"{% if method == 'PUT' %} selected{% endif %}>PUT</option>
+    <option value="PATCH"{% if method == 'PATCH' %} selected{% endif %}>PATCH</option>
+    <option value="DELETE"{% if method == 'DELETE' %} selected{% endif %}>DELETE</option>
+  </select>
+  <select name="status" aria-label="Estado HTTP">
+    <option value="">Todos los estados</option>
+    <option value="2xx"{% if status_filter == '2xx' %} selected{% endif %}>2xx (OK)</option>
+    <option value="errors"{% if status_filter == 'errors' %} selected{% endif %}>4xx / 5xx (Errores)</option>
+    <option value="4xx"{% if status_filter == '4xx' %} selected{% endif %}>4xx</option>
+    <option value="5xx"{% if status_filter == '5xx' %} selected{% endif %}>5xx</option>
+  </select>
+  <button type="submit" class="button">Filtrar</button>
+  {% if query or method or status_filter %}<a href="?">Limpiar</a>{% endif %}
+  <button type="button" id="log-pause" class="button" aria-pressed="{% if query or method or status_filter or page_obj.number > 1 %}true{% else %}false{% endif %}">{% if query or method or status_filter or page_obj.number > 1 %}Reanudar actualización{% else %}Pausar actualización{% endif %}</button>
+  <small>{{ total_count }} registro{{ total_count|pluralize }} · página {{ page_obj.number }} de {{ page_obj.paginator.num_pages }} · retención 14 días</small>
+</form>
+<div class="module console-log-table">
+  <table>
+    <thead>
+      <tr>
+        <th>Fecha y hora</th>
+        <th>Usuario</th>
+        <th>Método</th>
+        <th>Ruta</th>
+        <th>Estado</th>
+        <th>Tiempo</th>
+        <th>Bytes</th>
+        <th>IP</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for entry in logs %}
+      <tr>
+        <td>{{ entry.time }}</td>
+        <td>{{ entry.username }}</td>
+        <td>{{ entry.method }}</td>
+        <td><code>{{ entry.path }}</code></td>
+        <td class="console-status{% if entry.status >= 400 %} error{% endif %}">{{ entry.status }}</td>
+        <td>{{ entry.elapsed_ms }} ms</td>
+        <td>{{ entry.size }}</td>
+        <td>{{ entry.ip }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="8">Sin solicitudes para este filtro.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if page_obj.paginator.num_pages > 1 %}
+<p class="paginator">
+  {% if page_obj.has_previous %}
+    <a href="?page={{ page_obj.previous_page_number }}{% if query %}&q={{ query|urlencode }}{% endif %}{% if method %}&method={{ method }}{% endif %}{% if status_filter %}&status={{ status_filter }}{% endif %}">← Anterior</a>
+  {% endif %}
+  <span>Página {{ page_obj.number }} de {{ page_obj.paginator.num_pages }}</span>
+  {% if page_obj.has_next %}
+    <a href="?page={{ page_obj.next_page_number }}{% if query %}&q={{ query|urlencode }}{% endif %}{% if method %}&method={{ method }}{% endif %}{% if status_filter %}&status={{ status_filter }}{% endif %}">Siguiente →</a>
+  {% endif %}
+</p>
+{% endif %}
 <script>
 (() => {
-  let paused = false;
   const button = document.getElementById('log-pause');
+  let paused = button.getAttribute('aria-pressed') === 'true';
   button.addEventListener('click', () => {
     paused = !paused;
     button.textContent = paused ? 'Reanudar actualización' : 'Pausar actualización';
@@ -13,7 +77,7 @@
   });
   setInterval(() => {
     if (!paused && !document.hidden && !document.activeElement.closest('.console-log-toolbar')) location.reload();
-  }, 3000);
+  }, 5000);
 })();
 </script>
 {% endblock %}

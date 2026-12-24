@@ -231,3 +231,25 @@ class FacturaBorradorConfirmacion(models.Model):
     id = models.UUIDField(primary_key=True)
     usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     factura = models.ForeignKey(Factura, null=True, on_delete=models.SET_NULL)
+
+
+class RequestLog(models.Model):
+    """Persistent HTTP request log visible only in /admin/."""
+    timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+    method = models.CharField(max_length=10)
+    path = models.CharField(max_length=255, db_index=True)
+    query_string = models.CharField(max_length=500, blank=True, default="")
+    status_code = models.PositiveSmallIntegerField()
+    username = models.CharField(max_length=150, blank=True, default="", db_index=True)
+    ip = models.CharField(max_length=45, blank=True, default="")
+    response_size = models.PositiveIntegerField(default=0)
+    elapsed_ms = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        db_table = "request_logs"
+        ordering = ["-timestamp", "-id"]
+        verbose_name = "Log de solicitud"
+        verbose_name_plural = "Logs de solicitudes"
+
+    def __str__(self):
+        return f"{self.method} {self.path} ({self.status_code})"

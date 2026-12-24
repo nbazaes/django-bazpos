@@ -3972,3 +3972,174 @@ class CruceDiaTest(BaseTest):
     def test_audit_cruce_fecha_limpio_no_sale(self):
         self._normalizar_fechas_setup()
         call_command("audit_cruce_fecha", "--days", "365")
+
+
+class ProductoEliminadoApiTest(BaseTest):
+    def test_delete_archives_product_hides_from_api_preserves_history_and_frees_code(self):
+        from vendedorApp.models import ProductoEliminado
+
+        producto = Producto.objects.create(
+            nombre="Filtro Archivado",
+            codigo_producto="ARCH-001",
+            oem="OEM-ARCH-001",
+            descripcion="Desc archivado",
+            precio_costo=5000,
+            stock_minimo=1,
+            stock_maximo=20,
+            margen_utilidad=Decimal("30.00"),
+            proveedor=self.proveedor,
+        )
+        StockProductoUbicacion.objects.create(
+            producto=producto, ubicacion=self.ubicacion, cantidad=6
+        )
+        venta = Venta.objects.create(
+            usuario=self.vendedor,
+            monto_total=7700,
+            monto_subtotal=7700,
+            estado=Venta.Estado.COMPLETADA,
+        )
+        detalle_venta = DetalleVenta.objects.create(
+            venta=venta,
+            producto=producto,
+            ubicacion=self.ubicacion,
+            cantidad=1,
+            precio_unitario=7700,
+            subtotal=7700,
+        )
+        devolucion = Devolucion.objects.create(
+            venta=venta,
+            usuario=self.gerente,
+            motivo="Prueba",
+            monto_devuelto=7700,
+        )
+        detalle_dev = DetalleDevolucion.objects.create(
+            devolucion=devolucion,
+            producto=producto,
+            cantidad=1,
+            precio_unitario=7700,
+        )
+
+        client = auth_client(self.gerente)
+        total_before = client.get("/api/dashboard/stats/").data["stock"]["total_productos"]
+        resp = client.delete(f"/api/productos/{producto.producto_id}/")
+        self.assertEqual(resp.status_code, 204)
+        total_after = client.get("/api/dashboard/stats/").data["stock"]["total_productos"]
+        self.assertEqual(total_after, total_before - 1)
+
+        # Archived into ProductoEliminado with stock snapshot & user
+        eliminado = ProductoEliminado.objects.get(producto_id_original=producto.producto_id)
+        self.assertEqual(eliminado.codigo_producto, "ARCH-001")
+        self.assertEqual(eliminado.nombre, "Filtro Archivado")
+        self.assertEqual(eliminado.stock_total, 6)
+        self.assertEqual(eliminado.eliminado_por, self.gerente)
+        self.assertEqual(len(eliminado.stocks_ubicacion_snapshot), 1)
+
+        # Hidden from default queryset, API list, detail, por-codigo, and public catalog
+        self.assertFalse(Producto.objects.filter(pk=producto.producto_id).exists())
+        self.assertTrue(Producto.all_objects.filter(pk=producto.producto_id, eliminado=True).exists())
+        self.assertEqual(client.get(f"/api/productos/{producto.producto_id}/").status_code, 404)
+        por_codigo = client.get("/api/productos/por-codigo/?codigo=ARCH-001")
+        self.assertFalse(por_codigo.data["encontrado"])
+        catalogo = self.client.get("/api/publico/catalogo/?texto=ARCH-001")
+        self.assertEqual(catalogo.status_code, 200)
+        self.assertEqual(catalogo.data["count"], 0)
+
+        # Historical sales & returns remain intact and resolvable
+        detalle_venta.refresh_from_db()
+        detalle_dev.refresh_from_db()
+        self.assertEqual(detalle_venta.producto.pk, producto.producto_id)
+        self.assertEqual(detalle_dev.producto.pk, producto.producto_id)
+
+        # Original codigo_producto is freed for reuse
+        nuevo = Producto.objects.create(
+            nombre="Filtro Nuevo Mismo Codigo",
+            codigo_producto="ARCH-001",
+            oem="OEM-NEW",
+            descripcion="Nuevo",
+            precio_costo=6000,
+            stock_minimo=1,
+            stock_maximo=10,
+            margen_utilidad=Decimal("30.00"),
+            proveedor=self.proveedor,
+        )
+        self.assertEqual(nuevo.codigo_producto, "ARCH-001")
+
+        # Restoring while code is taken raises ValueError
+        with self.assertRaises(ValueError):
+            eliminado.restaurar()
+
+        # Once code is free again, restaurar() brings the original product back
+        nuevo.codigo_producto = "ARCH-001-NEW"
+        nuevo.save()
+        restored = eliminado.restaurar()
+        self.assertEqual(restored.pk, producto.producto_id)
+        self.assertEqual(restored.codigo_producto, "ARCH-001")
+        self.assertFalse(restored.eliminado)
+        self.assertFalse(ProductoEliminado.objects.filter(producto_id_original=producto.producto_id).exists())
+        self.assertEqual(client.get(f"/api/productos/{producto.producto_id}/").status_code, 200)
+
+    def test_cotizacion_retrieve_exposes_live_stock_price_and_deleted_status(self):
+        from vendedorApp.models import ProductoEliminado
+
+        p_precio = Producto.objects.create(
+            nombre="Filtro Precio",
+            codigo_producto="COT-PRC-1",
+            oem="OEM-COT-1",
+            descripcion="Desc",
+            precio_costo=5000,
+            stock_minimo=1,
+            stock_maximo=10,
+            margen_utilidad=Decimal("30.00"),
+            proveedor=self.proveedor,
+        )
+        p_stock = Producto.objects.create(
+            nombre="Filtro Sin Stock",
+            codigo_producto="COT-STK-1",
+            oem="OEM-COT-2",
+            descripcion="Desc",
+            precio_costo=4000,
+            stock_minimo=1,
+            stock_maximo=10,
+            margen_utilidad=Decimal("30.00"),
+            proveedor=self.proveedor,
+        )
+        StockProductoUbicacion.objects.create(producto=p_precio, ubicacion=self.ubicacion, cantidad=5)
+        stock_row = StockProductoUbicacion.objects.create(producto=p_stock, ubicacion=self.ubicacion, cantidad=2)
+
+        cot = Venta.objects.create(
+            usuario=self.vendedor,
+            monto_total=p_precio.precio + p_stock.precio,
+            monto_subtotal=p_precio.precio + p_stock.precio,
+            estado=Venta.Estado.COMPLETADA,
+            tipo_documento=Venta.TipoDocumento.COTIZACION,
+        )
+        DetalleVenta.objects.create(
+            venta=cot, producto=p_precio, cantidad=1, precio_unitario=p_precio.precio, subtotal=p_precio.precio
+        )
+        DetalleVenta.objects.create(
+            venta=cot, producto=p_stock, cantidad=2, precio_unitario=p_stock.precio, subtotal=p_stock.precio * 2
+        )
+
+        # Simulate price increase on p_precio and stock depletion + archive on p_stock
+        precio_original = p_precio.precio
+        p_precio.precio_costo = 8000
+        p_precio.save()
+        self.assertNotEqual(p_precio.precio, precio_original)
+
+        stock_row.cantidad = 0
+        stock_row.save()
+        ProductoEliminado.archivar(p_stock, usuario=self.gerente)
+
+        resp = auth_client(self.vendedor).get(f"/api/ventas/{cot.id}/")
+        self.assertEqual(resp.status_code, 200)
+        detalles_by_prod = {d["producto"]: d for d in resp.data["detalles"]}
+
+        d_precio = detalles_by_prod[p_precio.producto_id]
+        self.assertEqual(d_precio["precio_unitario"], precio_original)
+        self.assertEqual(d_precio["producto_precio_actual"], p_precio.precio)
+        self.assertEqual(d_precio["producto_stock_actual"], 5)
+        self.assertFalse(d_precio["producto_eliminado"])
+
+        d_stock = detalles_by_prod[p_stock.producto_id]
+        self.assertEqual(d_stock["producto_stock_actual"], 0)
+        self.assertTrue(d_stock["producto_eliminado"])

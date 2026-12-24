@@ -21,7 +21,7 @@ from rest_framework.permissions import DjangoModelPermissions, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from vendedorApp.models import AjusteStock, Anulacion, CierreCaja, DetalleVenta, Devolucion, DetalleDevolucion, ItemPedidoProveedor, PagoVenta, Pedido, PedidoDetalle, PedidoProveedorDia, Producto, StockHistorico, StockProductoUbicacion, Ubicacion, Venta
+from vendedorApp.models import AjusteStock, Anulacion, CierreCaja, DetalleVenta, Devolucion, DetalleDevolucion, ItemPedidoProveedor, PagoVenta, Pedido, PedidoDetalle, PedidoProveedorDia, Producto, ProductoEliminado, StockHistorico, StockProductoUbicacion, Ubicacion, Venta
 from vendedorApp.timezone_guard import cruce_rows, log_cruce
 from vendedorApp.serializers import (
     AgregarItemPedidoProveedorSerializer,
@@ -176,7 +176,7 @@ class DashboardStatsView(APIView):
             },
             "stock": {
                 # Avoid the default manager's stock aggregation just to count products.
-                "total_productos": Producto._base_manager.count(),
+                "total_productos": Producto._base_manager.filter(eliminado=False).count(),
                 "sin_stock": Producto.objects.filter(stock_actual=0).count(),
             },
         })
@@ -964,6 +964,9 @@ class ProductoViewSet(viewsets.ModelViewSet):
                 queryset = queryset.filter(stock_actual__gt=0)
         return queryset
 
+    def perform_destroy(self, instance):
+        ProductoEliminado.archivar(instance, usuario=self.request.user)
+
     @action(detail=False, methods=["get"], url_path="por-codigo")
     def por_codigo(self, request):
         codigo = request.query_params.get("codigo", "").strip()
@@ -1148,7 +1151,6 @@ class VentaViewSet(HistorialVendedorMixin, mixins.CreateModelMixin, mixins.ListM
         "pedido",
         "devoluciones",
         "devoluciones__detalles",
-        "detalleventa_set__producto",
         Prefetch(
             "ventas_derivadas",
             queryset=Venta.objects.exclude(estado=Venta.Estado.CANCELADA).order_by("id"),
@@ -1172,6 +1174,17 @@ class VentaViewSet(HistorialVendedorMixin, mixins.CreateModelMixin, mixins.ListM
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if self.action == "retrieve":
+            queryset = queryset.prefetch_related(
+                Prefetch(
+                    "detalleventa_set__producto",
+                    queryset=Producto.all_objects.annotate(
+                        stock_actual=Coalesce(Sum("stocks_ubicacion__cantidad"), Value(0))
+                    ),
+                )
+            )
+        else:
+            queryset = queryset.prefetch_related("detalleventa_set__producto")
         queryset = queryset.exclude(
             tipo_documento=Venta.TipoDocumento.PEDIDO,
             pedido__activo=False,

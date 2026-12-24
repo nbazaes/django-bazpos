@@ -119,6 +119,49 @@ class ProductSearchTest(TestCase):
         self.assertIn("oem", sql)
         self.assertIn("codigo_proveedor", sql)
 
+    def test_search_normalizes_spaces_and_hyphens_on_codes(self):
+        from gerenteApp.search import product_search_q
+        from vendedorApp.models import Producto
+
+        prov = Proveedor.objects.create(nombre="Prov Search")
+        p1 = Producto.objects.create(
+            nombre="FILTRO PETROLEO 1674210980",
+            codigo_producto="1906A-02",
+            oem="1674210980",
+            oem_alternativo="98 020 406 80",
+            codigo_proveedor="0249-G2",
+            descripcion="Desc",
+            precio_costo=1000,
+            stock_minimo=0,
+            stock_maximo=10,
+            margen_utilidad=Decimal("30.00"),
+            proveedor=prov,
+        )
+        p2 = Producto.objects.create(
+            nombre="EMPAQUETADURA CULATA",
+            codigo_producto="0249-G2",
+            oem="0249-G2",
+            descripcion="Desc",
+            precio_costo=1000,
+            stock_minimo=0,
+            stock_maximo=10,
+            margen_utilidad=Decimal("30.00"),
+            proveedor=prov,
+        )
+        config = StoreConfig.current()
+        config.product_search_fields = []
+        config.save()
+
+        # Spaces in pasted OEM match compact OEM
+        self.assertIn(p1, Producto.objects.filter(product_search_q("16 742 109 80")))
+        # Compact query matches spaced oem_alternativo
+        self.assertIn(p1, Producto.objects.filter(product_search_q("9802040680")))
+        # Space or no-hyphen query matches hyphenated codigo_producto
+        self.assertIn(p2, Producto.objects.filter(product_search_q("0249 G2")))
+        self.assertIn(p2, Producto.objects.filter(product_search_q("0249G2")))
+        # Hyphenated query matches compact OEM
+        self.assertIn(p1, Producto.objects.filter(product_search_q("16742-10980")))
+
 
 class ReportFieldsFlagsTest(TestCase):
     def test_report_fields_filtered_when_parts_disabled(self):
